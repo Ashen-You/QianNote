@@ -32,6 +32,28 @@ DEV_B="${DEV_B:-9F10B562-1179-4FB5-B458-443D8D154155}"
 CASES_canvas="QianNoteUITests/CanvasInteractionTests"
 CASES_chaos1="QianNoteUITests/ChaosRound1Tests"
 CASES_chaos2="QianNoteUITests/ChaosRound2Tests"
+CASES_chaos3="QianNoteUITests/ChaosRound3Tests"
+CASES_chaos4="QianNoteUITests/ChaosRound4Tests"
+CASES_chaos5_a="QianNoteUITests/ChaosRound5Tests/test01_twelvePageBook_drawOnEveryPage_persists
+QianNoteUITests/ChaosRound5Tests/test02_scrollAroundBottom_keepsInk
+QianNoteUITests/ChaosRound5Tests/test03_tapAtBottom_neverErasesInk
+QianNoteUITests/ChaosRound5Tests/test04_zoomAtBottom_stillDraws
+QianNoteUITests/ChaosRound5Tests/test05_flingThenDraw_landsAndSurvives"
+CASES_chaos5_b="QianNoteUITests/ChaosRound5Tests/test06_insertPageAtBottom_writeAndPersist
+QianNoteUITests/ChaosRound5Tests/test07_toggleAtLastPage_keepsInk
+QianNoteUITests/ChaosRound5Tests/test08_backgroundAtBottom_keepsInk
+QianNoteUITests/ChaosRound5Tests/test09_fullScreenAtBottom_drawsAndKeepsInk
+QianNoteUITests/ChaosRound5Tests/test10_rapidExtremeJumps_keepInk"
+CASES_chaos6_a="QianNoteUITests/ChaosRound6Tests/test01_textBox_persistsAndAppearsInSearch
+QianNoteUITests/ChaosRound6Tests/test02_textBox_editAndDelete_clearsSearch
+QianNoteUITests/ChaosRound6Tests/test03_twoNotes_alternate_inkIsolated
+QianNoteUITests/ChaosRound6Tests/test04_newNoteAfterInk_startsBlank
+QianNoteUITests/ChaosRound6Tests/test05_renameAfterInk_keepsDrawing"
+CASES_chaos6_b="QianNoteUITests/ChaosRound6Tests/test06_penChoice_persistsAcrossRelaunch
+QianNoteUITests/ChaosRound6Tests/test07_handTool_neverPersistsAcrossRelaunch
+QianNoteUITests/ChaosRound6Tests/test08_addPageFromStrip_isolatedAndPersisted
+QianNoteUITests/ChaosRound6Tests/test09_twoFingerTap_undoesLastStroke
+QianNoteUITests/ChaosRound6Tests/test10_coldRestart_continuousLongBook_keepsInk"
 CASES_editor_a="QianNoteUITests/EditorFeatureTests/test01_undoRedo_restoresInk
 QianNoteUITests/EditorFeatureTests/test02_clearPage_wipesAllInk
 QianNoteUITests/EditorFeatureTests/test03_insertPages_growsCount_andKeepsInk
@@ -48,6 +70,12 @@ CASES_library="QianNoteUITests/LibraryFeatureTests"
 FILE_canvas="QianNoteUITests/CanvasInteractionTests.swift"
 FILE_chaos1="QianNoteUITests/ChaosRound1Tests.swift"
 FILE_chaos2="QianNoteUITests/ChaosRound2Tests.swift"
+FILE_chaos3="QianNoteUITests/ChaosRound3Tests.swift"
+FILE_chaos4="QianNoteUITests/ChaosRound4Tests.swift"
+FILE_chaos5_a="QianNoteUITests/ChaosRound5Tests.swift"
+FILE_chaos5_b="QianNoteUITests/ChaosRound5Tests.swift"
+FILE_chaos6_a="QianNoteUITests/ChaosRound6Tests.swift"
+FILE_chaos6_b="QianNoteUITests/ChaosRound6Tests.swift"
 FILE_editor_a="QianNoteUITests/EditorFeatureTests.swift"
 FILE_editor_b="QianNoteUITests/EditorFeatureTests.swift"
 FILE_library="QianNoteUITests/LibraryFeatureTests.swift"
@@ -214,6 +242,18 @@ case "${WAVE:-both}" in
       "editor-b:$DEV_B"
     run_wave "第二波补跑" \
       "library:$DEV_A" ;;
+  3)
+    run_wave "第三轮回归（2 路）" \
+      "chaos3:$DEV_A" \
+      "chaos4:$DEV_B" ;;
+  5)
+    run_wave "第五轮新用例（2 路分片）" \
+      "chaos5-a:$DEV_A" \
+      "chaos5-b:$DEV_B" ;;
+  6)
+    run_wave "第六轮新用例（2 路分片）" \
+      "chaos6-a:$DEV_A" \
+      "chaos6-b:$DEV_B" ;;
   both)
     run_wave "第一波（2 路）" \
       "canvas:$DEV_A" \

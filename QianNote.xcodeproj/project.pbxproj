@@ -15,6 +15,8 @@
 		C0FFEE0000000000000000D3 /* ChaosRound2Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE0000000000000000D4 /* ChaosRound2Tests.swift */; };
 		C0FFEE0000000000000000E1 /* ChaosRound3Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE0000000000000000E2 /* ChaosRound3Tests.swift */; };
 		C0FFEE0000000000000000E3 /* ChaosRound4Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE0000000000000000E4 /* ChaosRound4Tests.swift */; };
+		C0FFEE0000000000000000A1 /* ChaosRound5Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE0000000000000000A2 /* ChaosRound5Tests.swift */; };
+		C0FFEE0000000000000000A3 /* ChaosRound6Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE0000000000000000A4 /* ChaosRound6Tests.swift */; };
 		00470271669A49F4A814F7EC /* QianNoteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 540CD1790D8D40AB82A749DE /* QianNoteApp.swift */; };
 		07EEE30939E84E5C81A65195 /* ToolRailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 169E824DA10645C4BDD0BF36 /* ToolRailView.swift */; };
 		0F0A1DD4F0274FBFAC812760 /* NoteCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3190D2D448A543A28B2A0CFD /* NoteCardView.swift */; };
@@ -109,6 +111,8 @@
 		C0FFEE0000000000000000D4 /* ChaosRound2Tests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChaosRound2Tests.swift; path = ChaosRound2Tests.swift; sourceTree = "<group>"; };
 		C0FFEE0000000000000000E2 /* ChaosRound3Tests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChaosRound3Tests.swift; path = ChaosRound3Tests.swift; sourceTree = "<group>"; };
 		C0FFEE0000000000000000E4 /* ChaosRound4Tests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChaosRound4Tests.swift; path = ChaosRound4Tests.swift; sourceTree = "<group>"; };
+		C0FFEE0000000000000000A2 /* ChaosRound5Tests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChaosRound5Tests.swift; path = ChaosRound5Tests.swift; sourceTree = "<group>"; };
+		C0FFEE0000000000000000A4 /* ChaosRound6Tests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChaosRound6Tests.swift; path = ChaosRound6Tests.swift; sourceTree = "<group>"; };
 		C0FFEE0000000000000000B3 /* QianNoteUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = QianNoteUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -264,6 +268,8 @@
 				C0FFEE0000000000000000D4 /* ChaosRound2Tests.swift */,
 				C0FFEE0000000000000000E2 /* ChaosRound3Tests.swift */,
 				C0FFEE0000000000000000E4 /* ChaosRound4Tests.swift */,
+				C0FFEE0000000000000000A2 /* ChaosRound5Tests.swift */,
+				C0FFEE0000000000000000A4 /* ChaosRound6Tests.swift */,
 			);
 			name = QianNoteUITests;
 			path = QianNoteUITests;
@@ -446,6 +452,8 @@
 				C0FFEE0000000000000000D3 /* ChaosRound2Tests.swift in Sources */,
 				C0FFEE0000000000000000E1 /* ChaosRound3Tests.swift in Sources */,
 				C0FFEE0000000000000000E3 /* ChaosRound4Tests.swift in Sources */,
+				C0FFEE0000000000000000A1 /* ChaosRound5Tests.swift in Sources */,
+				C0FFEE0000000000000000A3 /* ChaosRound6Tests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -566,7 +574,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 21;
+				CURRENT_PROJECT_VERSION = 22;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = QianNote/Info.plist;
@@ -583,7 +591,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.1.5;
+				MARKETING_VERSION = 2.1.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.qiannote;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -663,7 +671,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 21;
+				CURRENT_PROJECT_VERSION = 22;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = QianNote/Info.plist;
@@ -680,7 +688,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.1.5;
+				MARKETING_VERSION = 2.1.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.qiannote;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
