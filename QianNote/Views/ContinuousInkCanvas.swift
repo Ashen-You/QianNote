@@ -30,6 +30,32 @@ import UIKit
 ///
 /// 因为只有一块画布，笔从页 A 底部划到页 B 顶部时是一条连续的笔画，
 /// 抬笔后再由 `InkComposer.split` 按页边界归页落盘。
+///
+/// 撤销历史由 Coordinator 维护整本快照栈。单页模式的 CanvasControllerPool
+/// 是按页记录的，共享画布的墨迹不经过它们，两指手势和顶栏按钮都会落空。
+final class ContinuousInkUndoHandle: ObservableObject {
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+    /// 由 Coordinator 在 attach 时绑定
+    var undoAction: (() -> Bool)?
+    var redoAction: (() -> Bool)?
+
+    @discardableResult
+    func undo() -> Bool { undoAction?() ?? false }
+    @discardableResult
+    func redo() -> Bool { redoAction?() ?? false }
+
+    func update(canUndo: Bool, canRedo: Bool) {
+        // attach（makeUIView）也可能调用这里，直接改 @Published 会在
+        // SwiftUI 视图更新期间发布变更；推到下一个 runloop 合并一次即可。
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.canUndo != canUndo { self.canUndo = canUndo }
+            if self.canRedo != canRedo { self.canRedo = canRedo }
+        }
+    }
+}
+
 struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
 
     let pageSize: CGSize
@@ -61,6 +87,11 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
     @Binding var currentPage: Int
     /// 墨迹变化（抬笔时上报一次）
     let onDrawingChange: (PKDrawing) -> Void
+    /// 两指点击 → 撤销；三指点击 → 重做（手指手势，和单页画布一致）
+    let onUndoTap: () -> Void
+    let onRedoTap: () -> Void
+    /// 整本共享历史的可用状态 / 顶栏按钮入口
+    let undoHandle: ContinuousInkUndoHandle
 
     let background: Background
     /// 背景内容的版本号（笔记内容 / 工具变化才变）。
@@ -147,10 +178,22 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
     /// 只有拖动 / 文字工具才整体穿透，让手指点背景、拖页面。
     final class InkCanvasView: PKCanvasView {
         var passesFingersThrough = false
+        /// 第二根手指落下时通知 Coordinator 记下多指手势的起始快照
+        var onMultiTouchDown: (() -> Void)?
 
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
             if passesFingersThrough { return nil }
             return super.hitTest(point, with: event)
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            let directTouches = (event?.allTouches ?? touches).filter {
+                $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
+            }
+            if directTouches.count >= 2 {
+                onMultiTouchDown?()
+            }
+            super.touchesBegan(touches, with: event)
         }
     }
 
@@ -183,6 +226,23 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
         /// 窗口高度上限（逻辑点）：@2x 屏 6144px，离 Metal 单张纹理 16384px 上限很远
         private let maxCanvasWindowHeight: CGFloat = 3072
 
+        // MARK: 整本墨迹的撤销历史
+
+        /// 每次真实变化前的整本快照（新 → 旧）
+        private var undoStack: [PKDrawing] = []
+        private var redoStack: [PKDrawing] = []
+        private let historyLimit = 50
+        /// 最近一次进入历史的墨迹，用来判断画布是否真的变了
+        private var lastCommittedDrawing = PKDrawing()
+        /// 多指手势落下的时间与快照：两指点出的杂点要回退，且不能进历史
+        private var multiTouchStartedAt: Date?
+        private var multiTouchBaseline: PKDrawing?
+
+        private var multiTouchActive: Bool {
+            guard let startedAt = multiTouchStartedAt else { return false }
+            return Date().timeIntervalSince(startedAt) < 2.5
+        }
+
         init(_ parent: ContinuousInkCanvas) {
             self.parent = parent
         }
@@ -206,10 +266,27 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
             view.canvas.drawingPolicy = parent.fingerDrawing ? .anyInput : .pencilOnly
             view.canvas.tool = parent.tool
             view.canvas.passesFingersThrough = parent.passesFingersThrough
+            // 程序化写入初始墨迹必须挡在 isApplyingDrawing 后面：
+            // 否则 delegate 会把「空画布」当成一次真实变化排进保存，
+            // 探针被刷成 0，极端时序下还会在加载完成瞬间把空墨迹回写落盘。
+            isApplyingDrawing = true
             view.canvas.drawing = parent.globalDrawing
+            isApplyingDrawing = false
             appliedDrawingRevision = parent.drawingRevision
             view.canvas.drawingGestureRecognizer.isEnabled = parent.isDrawingEnabled
             applyScrollTouchRules(in: view)
+            installUndoGestures(on: view.canvas)
+            view.canvas.onMultiTouchDown = { [weak self, weak view] in
+                guard let self, let view else { return }
+                // 多指手势期间保持最早的那份快照，后续手指不再覆盖
+                if !self.multiTouchActive {
+                    self.multiTouchBaseline = view.canvas.drawing
+                    self.multiTouchStartedAt = Date()
+                }
+            }
+            parent.undoHandle.undoAction = { [weak self] in self?.performUndo() ?? false }
+            parent.undoHandle.redoAction = { [weak self] in self?.performRedo() ?? false }
+            resetHistory(to: view.canvas.drawing)
 
             view.onLayout = { [weak self] in self?.handleLayout() }
 
@@ -280,6 +357,11 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
                 isApplyingDrawing = true
                 view.canvas.drawing = parent.globalDrawing
                 isApplyingDrawing = false
+                // 加载 / 插页后坐标系变了，旧的快照不能再拿来撤销
+                resetHistory(to: parent.globalDrawing)
+                // 这条路径不经过 delegate 的保存回调，探针要手动同步一次，
+                // 否则重进笔记后探针还停在旧读数（读到的不是画布真实状态）
+                InkProbe.shared.update(view.canvas.drawing)
             }
 
             // 缩放（外部档位变化时才动）
@@ -333,10 +415,19 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
             // 内容尺寸就被莫名缩掉了（背景变小、墨迹错位、滚动范围乱跳）。
             // 所以改尺寸必须先摘掉 transform，写完再装回去。
             let transform = view.contentView.transform
+            let scale = max(view.scroll.zoomScale, 0.0001)
             if transform != .identity { view.contentView.transform = .identity }
             view.contentView.bounds = CGRect(origin: .zero, size: logical)
             view.contentView.frame = CGRect(origin: .zero, size: logical)
-            if transform != .identity { view.contentView.transform = transform }
+            if transform != .identity {
+                view.contentView.transform = transform
+                // 还原 transform 是绕 bounds 中心缩放的，frame 原点会跑到负坐标
+                // （12 页时 y ≈ -1088pt）。滚动坐标按「内容从 0 开始」计算，
+                // 不把缩放后的 contentView 钉回原点，长书的底部只剩顶部一条纸、
+                // 下面全是空白，点按落点也会被换算到书外（写不出墨）。
+                let zoomed = CGSize(width: logical.width * scale, height: logical.height * scale)
+                view.contentView.center = CGPoint(x: zoomed.width / 2, y: zoomed.height / 2)
+            }
 
             // 背景与画布是 contentView 的子视图，frame 在它的坐标空间里，不受 transform 影响。
             // 改 frame 本身就会标脏布局，不要再手动 setNeedsLayout —— 那会在
@@ -349,7 +440,6 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
 
             // UIScrollView 不会因为我们手改了 zoom 视图的尺寸就重算 contentSize，
             // 内容尺寸变了它仍然用旧值 —— 滚动范围会不对（滚不到底 / 滚过头）。这里显式同步。
-            let scale = max(view.scroll.zoomScale, 0.0001)
             view.scroll.contentSize = CGSize(width: logical.width * scale, height: logical.height * scale)
 
             // 尺寸变了缩放比例也要重算（fit 依赖视口宽度，内容高度依赖页数）
@@ -539,6 +629,139 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
             updateCanvasWindow(in: container, force: false)
         }
 
+        // MARK: 撤销 / 重做
+
+        private func installUndoGestures(on canvas: InkCanvasView) {
+            let undoTap = UITapGestureRecognizer(target: self, action: #selector(handleUndoTap(_:)))
+            undoTap.numberOfTouchesRequired = 2
+            undoTap.cancelsTouchesInView = true
+            // 只认手指：Pencil 的双击另有含义，不能在这里抢
+            undoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            canvas.addGestureRecognizer(undoTap)
+
+            let redoTap = UITapGestureRecognizer(target: self, action: #selector(handleRedoTap(_:)))
+            redoTap.numberOfTouchesRequired = 3
+            redoTap.cancelsTouchesInView = true
+            redoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            canvas.addGestureRecognizer(redoTap)
+        }
+
+        @objc private func handleUndoTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended else { return }
+            // 触摸结束后 PencilKit 还要一两个 runloop 才收尾（DidEndUsingTool / 杂点进 drawing），
+            // 立刻处理既可能被 isWriting 挡住，也可能杂点还没进画布、回退不掉。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self, self.container != nil else { return }
+                self.discardStrayDots()
+                self.parent.onUndoTap()
+            }
+        }
+
+        @objc private func handleRedoTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self, self.container != nil else { return }
+                self.discardStrayDots()
+                self.parent.onRedoTap()
+            }
+        }
+
+        /// 指写模式下两/三指落下会先在画布上留下点状笔迹。和单页画布同样处理：
+        /// 只回退「全是小点」的增量，且限制在落指后 2 秒内。
+        private func discardStrayDots() {
+            defer {
+                multiTouchBaseline = nil
+                multiTouchStartedAt = nil
+            }
+            guard let view = container,
+                  let baseline = multiTouchBaseline,
+                  let startedAt = multiTouchStartedAt,
+                  Date().timeIntervalSince(startedAt) < 2.0 else { return }
+
+            let strokes = view.canvas.drawing.strokes
+            guard strokes.count > baseline.strokes.count else { return }
+            guard strokes[baseline.strokes.count...].allSatisfy(isStrayDot) else { return }
+
+            isApplyingDrawing = true
+            view.canvas.drawing = baseline
+            isApplyingDrawing = false
+            lastCommittedDrawing = baseline
+            updateUndoHandle()
+        }
+
+        private func isStrayDot(_ stroke: PKStroke) -> Bool {
+            let box = stroke.renderBounds
+            return max(box.width, box.height) < 14
+        }
+
+        @discardableResult
+        private func performUndo() -> Bool {
+            guard let view = container, !isWriting,
+                  let target = undoStack.popLast() else { return false }
+            redoStack.append(view.canvas.drawing)
+            applyHistoryDrawing(target, in: view)
+            return true
+        }
+
+        @discardableResult
+        private func performRedo() -> Bool {
+            guard let view = container, !isWriting,
+                  let target = redoStack.popLast() else { return false }
+            undoStack.append(view.canvas.drawing)
+            applyHistoryDrawing(target, in: view)
+            return true
+        }
+
+        private func applyHistoryDrawing(_ drawing: PKDrawing, in view: ContainerView) {
+            isApplyingDrawing = true
+            view.canvas.drawing = drawing
+            isApplyingDrawing = false
+            lastCommittedDrawing = drawing
+            // 画布已经是目标墨迹，直接上报：探针、sharedInk、落盘一起同步
+            pendingSave?.cancel()
+            parent.onDrawingChange(drawing)
+            updateUndoHandle()
+        }
+
+        /// 非书写状态下画布真的变了，就把变化前的整本墨迹压栈
+        private func commitHistoryIfNeeded(_ drawing: PKDrawing) {
+            let previous = lastCommittedDrawing
+            guard !isSameDrawing(drawing, previous) else { return }
+            // 多指手势带出来的小点不进历史（马上会被 discardStrayDots 回退）
+            let strayOnly = multiTouchActive && isStrayOnlyAddition(from: previous, to: drawing)
+            if !strayOnly {
+                undoStack.append(previous)
+                if undoStack.count > historyLimit { undoStack.removeFirst() }
+                redoStack.removeAll()
+            }
+            lastCommittedDrawing = drawing
+            updateUndoHandle()
+        }
+
+        private func isStrayOnlyAddition(from previous: PKDrawing, to drawing: PKDrawing) -> Bool {
+            let oldCount = previous.strokes.count
+            guard drawing.strokes.count > oldCount else { return false }
+            return drawing.strokes[oldCount...].allSatisfy(isStrayDot)
+        }
+
+        /// 笔画数 + 包围盒足够判断「整本墨迹有没有变」。
+        /// 每抬一次笔都逐字节比较整本 drawing，在长笔记里太贵。
+        private func isSameDrawing(_ lhs: PKDrawing, _ rhs: PKDrawing) -> Bool {
+            lhs.strokes.count == rhs.strokes.count && lhs.bounds == rhs.bounds
+        }
+
+        /// 加载 / 插页会换掉整本的坐标系，旧快照不再适用
+        private func resetHistory(to drawing: PKDrawing) {
+            undoStack.removeAll()
+            redoStack.removeAll()
+            lastCommittedDrawing = drawing
+            updateUndoHandle()
+        }
+
+        private func updateUndoHandle() {
+            parent.undoHandle.update(canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty)
+        }
+
         // MARK: PKCanvasViewDelegate
 
         private var isWriting = false
@@ -569,6 +792,8 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
         /// 非书写状态下的变更里补一次保存——只靠抬笔那条路会把刚提交的笔画漏掉。
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             guard !isApplyingDrawing, !isWriting else { return }
+            // 每次提交后的变化立即进历史：防抖会把连续几笔并成一步，撤销就不按笔了
+            commitHistoryIfNeeded(canvasView.drawing)
             scheduleSave()
         }
 
@@ -580,7 +805,8 @@ struct ContinuousInkCanvas<Background: View>: UIViewRepresentable {
             let work = DispatchWorkItem { [weak self] in
                 guard let self, let canvas = self.container?.canvas else { return }
                 // 防抖窗口里又落笔了：等这一笔抬完再统一保存
-                if self.isWriting {
+                // 多指手势期间也先别存：两指点出的杂点马上会被回退，存了反而闪一下
+                if self.isWriting || self.multiTouchActive {
                     self.scheduleSave()
                     return
                 }

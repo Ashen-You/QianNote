@@ -37,6 +37,12 @@ final class NoteStore: ObservableObject {
     /// 之前和落盘共用一条串行 ioQueue：书写时每 0.25 秒的保存都排在它前面，
     /// 缩略图那几十毫秒只能等着，表现就是「明明停了笔，缩略图还是不动」。
     private let thumbnailQueue = DispatchQueue(label: "com.qiannote.store.thumbnail", qos: .userInitiated)
+    /// 墨迹解码单独一条队列：打开长笔记时整本 drawing 都要读盘解码，
+    /// 放在主线程会让编辑页第一帧直接卡住。
+    private let decodeQueue = DispatchQueue(label: "com.qiannote.store.decode", qos: .userInitiated)
+    /// PDF 页栅格化队列。整页 @3x 渲染一页就要几十毫秒，连续滚动里
+    /// 所有页都在打开时同步渲染会把主线程堵死，这里统一串行放到后台。
+    private let pdfQueue = DispatchQueue(label: "com.qiannote.store.pdf", qos: .userInitiated)
 
     // MARK: 缓存
 
@@ -87,7 +93,9 @@ final class NoteStore: ObservableObject {
         indexURL = rootURL.appendingPathComponent("index.json")
 
         thumbnailCache.countLimit = 400
-        pdfPageCache.countLimit = 80
+        pdfPageCache.countLimit = 24
+        // 一页 @3x 解码后约 28 MB，按像素成本限制总量，避免大 PDF 撑爆内存
+        pdfPageCache.totalCostLimit = 256 * 1024 * 1024
         imageCache.countLimit = 120
         baseLayerCache.countLimit = 200
 
@@ -418,6 +426,48 @@ final class NoteStore: ObservableObject {
         return drawing
     }
 
+    /// 批量加载一本笔记的整页墨迹（连续滚动初始化用）。
+    ///
+    /// 内存缓存命中直接复用，其余页在 `decodeQueue` 上读盘 + 解码，
+    /// 完成后回填缓存。
+    /// 标 `@MainActor`：`drawingCache` 是主线程独占的字典，
+    /// 非隔离 async 方法会在后台执行，与主线程的读写撞车。
+    @MainActor
+    func loadPageDrawings(noteID: UUID, pageIDs: [UUID]) async -> [PKDrawing] {
+        var results = [PKDrawing](repeating: PKDrawing(), count: pageIDs.count)
+        var missingIndexes: [Int] = []
+        var missingURLs: [URL] = []
+        for (index, pageID) in pageIDs.enumerated() {
+            if let cached = drawingCache[pageID] {
+                results[index] = cached
+            } else {
+                missingIndexes.append(index)
+                missingURLs.append(drawingURL(noteID: noteID, pageID: pageID))
+            }
+        }
+        guard !missingURLs.isEmpty else { return results }
+
+        let decoded = await withCheckedContinuation { (continuation: CheckedContinuation<[(Int, PKDrawing)], Never>) in
+            decodeQueue.async {
+                let loaded = missingURLs.enumerated().map { offset, url -> (Int, PKDrawing) in
+                    let drawing: PKDrawing
+                    if let data = try? Data(contentsOf: url), let stored = try? PKDrawing(data: data) {
+                        drawing = stored
+                    } else {
+                        drawing = PKDrawing()
+                    }
+                    return (missingIndexes[offset], drawing)
+                }
+                continuation.resume(returning: loaded)
+            }
+        }
+        for (index, drawing) in decoded {
+            results[index] = drawing
+            drawingCache[pageIDs[index]] = drawing
+        }
+        return results
+    }
+
     func saveDrawing(_ drawing: PKDrawing, noteID: UUID, pageID: UUID) {
         drawingCache[pageID] = drawing
         let url = drawingURL(noteID: noteID, pageID: pageID)
@@ -641,16 +691,31 @@ final class NoteStore: ObservableObject {
         return document
     }
 
-    func pdfPageImage(noteID: UUID, pageIndex: Int, size: CGSize, scale: CGFloat = 3) -> UIImage? {
+    /// PDF 页底图（异步，后台栅格化）。
+    ///
+    /// 连滚动模式下每页背景都要一张它；同步渲染会让打开大 PDF 时
+    /// 整本页数 × 每页几十毫秒全部压在主线程上。
+    /// 标 `@MainActor`：`pdfDocuments` 缓存是主线程独占的，读取必须在主线程；
+    /// 真正的缩略图栅格化仍下沉到 `pdfQueue`。
+    @MainActor
+    func pdfPageImageAsync(noteID: UUID, pageIndex: Int, size: CGSize, scale: CGFloat = 3) async -> UIImage? {
         let key = "\(noteID.uuidString)-\(pageIndex)-\(Int(size.width))x\(Int(size.height))@\(scale)" as NSString
         if let cached = pdfPageCache.object(forKey: key) { return cached }
-        guard let document = pdfDocument(for: noteID),
-              let page = document.page(at: pageIndex) else { return nil }
+        guard let document = pdfDocument(for: noteID) else { return nil }
 
         let target = CGSize(width: max(size.width, 1) * scale, height: max(size.height, 1) * scale)
-        let image = page.thumbnail(of: target, for: .mediaBox)
-        pdfPageCache.setObject(image, forKey: key)
-        return image
+        return await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
+            pdfQueue.async { [weak self] in
+                guard let page = document.page(at: pageIndex) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let image = page.thumbnail(of: target, for: .mediaBox)
+                let cost = Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+                self?.pdfPageCache.setObject(image, forKey: key, cost: cost)
+                continuation.resume(returning: image)
+            }
+        }
     }
 
     @discardableResult

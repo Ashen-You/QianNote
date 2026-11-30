@@ -15,6 +15,8 @@ struct EditorView: View {
 
     @StateObject private var tools = ToolStore()
     @StateObject private var controllers = CanvasControllerPool()
+    /// 连续滚动模式的整本撤销历史（共享画布不经过单页 CanvasController）
+    @StateObject private var continuousUndo = ContinuousInkUndoHandle()
     @State private var pageIndex = 0
     @State private var showPagePanel = true
     @State private var showRename = false
@@ -55,6 +57,13 @@ struct EditorView: View {
     /// 外部替换 sharedInk 的版本号。画布靠它决定要不要回写，
     /// 不用每次 SwiftUI 刷新都序列化整本 drawing 做字节比较。
     @State private var sharedInkRevision = 0
+    /// 整本墨迹是否已经从磁盘加载完成。
+    /// 加载期间禁止书写：合并结果回填画布时会把这段时间写下的笔画覆盖掉。
+    @State private var inkLoaded = false
+    /// 异步加载的代号，快速切页 / 插页时只认最后一次
+    @State private var inkLoadToken = 0
+    /// 连续滚动模式下的可视页；页面背景靠它决定要不要渲染 PDF 底图
+    @StateObject private var visiblePage = VisiblePageModel()
 
     enum EditorSheet: Identifiable {
         case share(URL)
@@ -71,6 +80,19 @@ struct EditorView: View {
     }
 
     private var note: Note? { store.note(id: noteID) }
+
+    /// 多页且开着连续滚动时，书写层是整本共享画布
+    private var isContinuousCanvas: Bool {
+        continuous && (note?.pages.count ?? 0) > 1
+    }
+
+    private var inkCanUndo: Bool {
+        isContinuousCanvas ? continuousUndo.canUndo : controllers.canUndo
+    }
+
+    private var inkCanRedo: Bool {
+        isContinuousCanvas ? continuousUndo.canRedo : controllers.canRedo
+    }
 
     private var compact: Bool { sizeClass == .compact }
 
@@ -90,6 +112,7 @@ struct EditorView: View {
                 }
             }
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .overlay(alignment: .top) {
@@ -207,12 +230,14 @@ struct EditorView: View {
         .animation(.easeInOut(duration: 0.24), value: immersive)
         .onAppear {
             pageIndex = min(pageIndex, max(note.pages.count - 1, 0))
+            visiblePage.index = pageIndex
             controllers.systemUndoManager = undoManager
             if let page = note.pages[safe: pageIndex] {
                 controllers.activate(page.id)
             }
         }
         .onChange(of: pageIndex) { _, newValue in
+            visiblePage.index = newValue
             if let page = note.pages[safe: newValue] {
                 controllers.activate(page.id)
             } else {
@@ -388,6 +413,7 @@ struct EditorView: View {
                          pageIndex: pageIndex,
                          tools: tools,
                          controller: controllers.controller(for: currentPageID(note)),
+                         visiblePage: visiblePage,
                          pdfScale: pdfRenderScale(for: note.pageSize),
                          onPinch: { delta, focal in
                              applyPinch(delta, focal: focal,
@@ -434,6 +460,20 @@ struct EditorView: View {
                                    viewport: geo.size))
                 .frame(width: geo.size.width, height: geo.size.height)
                 .clipped()
+                .overlay {
+                    // UI 测试专用：页面中央放一个不吃触摸的无障碍锚点。
+                    // XCUITest 的 twoFingerTap 会按元素尺寸把两指放到上下边缘，
+                    // 直接对 App 调用会把手指放到屏幕外（y=37 与 1371），
+                    // 手势根本落不到画布上。锚点允许测试把两指稳定放进页面中心。
+                    if InkProbe.enabled {
+                        Color.clear
+                            .frame(width: 80, height: 80)
+                            .allowsHitTesting(false)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("两指手势锚点")
+                            .accessibilityIdentifier("undoTapTarget")
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     zoomBadge
                         .padding(.trailing, 18)
@@ -468,7 +508,7 @@ struct EditorView: View {
             drawingRevision: sharedInkRevision,
             tool: tools.pkTool,
             toolKey: tools.toolKey,
-            isDrawingEnabled: !tools.isHandTool,
+            isDrawingEnabled: !tools.isHandTool && inkLoaded,
             fingerDrawing: tools.fingerCanDraw,
             // 拖动 / 文字工具要把触摸整体交给背景；选笔时画布自己接手，
             // 不能再靠触摸类型猜 Pencil（猜错就是「选了笔写不出也拖不动」）
@@ -478,9 +518,23 @@ struct EditorView: View {
             zoom: $zoom,
             currentPage: $pageIndex,
             onDrawingChange: { applySharedInk($0, note: note) },
+            onUndoTap: { gestureUndo(currentPageID(note)) },
+            onRedoTap: { gestureRedo(currentPageID(note)) },
+            undoHandle: continuousUndo,
             background: pageStack(note),
             backgroundKey: backgroundKey(note)
         )
+        .overlay {
+            // UI 测试专用：与单页模式同一个锚点，让两指稳定落在画布中央
+            if InkProbe.enabled {
+                Color.clear
+                    .frame(width: 80, height: 80)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("两指手势锚点")
+                    .accessibilityIdentifier("undoTapTarget")
+            }
+        }
         .onAppear { loadSharedInk(note) }
         .onChange(of: note.pages.count) { _, _ in loadSharedInk(note) }
         .onDisappear { flushSharedInk(note) }
@@ -499,6 +553,7 @@ struct EditorView: View {
                              pageIndex: index,
                              tools: tools,
                              controller: controllers.controller(for: page.id),
+                             visiblePage: visiblePage,
                              showsInk: false)
                     .frame(width: size.width, height: size.height)
             }
@@ -508,11 +563,36 @@ struct EditorView: View {
 
     // MARK: - 共享画布的墨迹读写
 
-    /// 把整本笔记的墨迹合成一条全局 drawing（第 i 页原点在 y = i * pageHeight）
+    /// 把整本笔记的墨迹合成一条全局 drawing（第 i 页原点在 y = i * pageHeight）。
+    ///
+    /// 读盘解码与合并都放到后台：长笔记整本几十页，同步跑会让编辑页第一帧卡住。
+    /// 加载期间 `inkLoaded == false`，画布不接受书写，避免合并结果回填时覆盖新笔画。
+    /// 必须 `@MainActor`：内部会写 `@State`（sharedInk / inkLoaded 等），
+    /// 非隔离方法里的 `Task {}` 会跑在全局执行器上，后台线程改 @State 会让刷新丢失。
+    @MainActor
     private func loadSharedInk(_ note: Note) {
-        let drawings = note.pages.map { store.drawing(noteID: note.id, pageID: $0.id) }
-        sharedInk = InkComposer.merge(pageDrawings: drawings, pageHeight: note.pageSize.height)
-        sharedInkRevision &+= 1
+        inkLoadToken &+= 1
+        let token = inkLoadToken
+        let noteID = note.id
+        let pageIDs = note.pages.map(\.id)
+        let pageHeight = note.pageSize.height
+
+        inkLoaded = false
+        // 不在这里清空画布：插页 / 删页会触发重载，清空会让整本墨迹闪一下。
+        // 等待期间书写已被 inkLoaded 挡住，旧墨迹只是暂时显示，
+        // 合并结果回填时用版本号整体替换。
+
+        Task {
+            let drawings = await store.loadPageDrawings(noteID: noteID, pageIDs: pageIDs)
+            guard token == inkLoadToken else { return }
+            let merged = await Task.detached(priority: .userInitiated) {
+                InkComposer.merge(pageDrawings: drawings, pageHeight: pageHeight)
+            }.value
+            guard token == inkLoadToken else { return }
+            sharedInk = merged
+            sharedInkRevision &+= 1
+            inkLoaded = true
+        }
     }
 
     /// 背景层的版本：只包含会影响背景的笔记字段（页内容 / 纸张 / PDF）与工具。
@@ -541,6 +621,8 @@ struct EditorView: View {
 
     /// 按页边界切开，只把真正变了的页写回存储
     private func writeBackSharedInk(_ global: PKDrawing, note: Note) {
+        // 墨迹还没加载完就切分，等于把其余页都当成空页写回
+        guard inkLoaded else { return }
         let split = InkComposer.split(global: global,
                                       pageHeight: note.pageSize.height,
                                       pageCount: note.pages.count)
@@ -558,6 +640,7 @@ struct EditorView: View {
     }
 
     private func flushSharedInk(_ note: Note) {
+        guard inkLoaded else { return }
         writeBackSharedInk(sharedInk, note: note)
     }
 
@@ -860,15 +943,15 @@ struct EditorView: View {
                            isActive: false,
                            size: compact ? 32 : 36,
                            label: "撤销") { undoCurrentPage() }
-                    .opacity(controllers.canUndo ? 1 : 0.35)
-                    .disabled(!controllers.canUndo)
+                    .opacity(inkCanUndo ? 1 : 0.35)
+                    .disabled(!inkCanUndo)
 
                 IconButton(systemName: "arrow.uturn.forward",
                            isActive: false,
                            size: compact ? 32 : 36,
                            label: "重做") { redoCurrentPage() }
-                    .opacity(controllers.canRedo ? 1 : 0.35)
-                    .disabled(!controllers.canRedo)
+                    .opacity(inkCanRedo ? 1 : 0.35)
+                    .disabled(!inkCanRedo)
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
@@ -1207,7 +1290,9 @@ struct EditorView: View {
     // MARK: - 手势撤销 / 重做
 
     private func undoCurrentPage() {
-        if let note {
+        if isContinuousCanvas {
+            continuousUndo.undo()
+        } else if let note {
             controllers.undo(pageID: currentPageID(note))
         } else {
             controllers.undo()
@@ -1215,7 +1300,9 @@ struct EditorView: View {
     }
 
     private func redoCurrentPage() {
-        if let note {
+        if isContinuousCanvas {
+            continuousUndo.redo()
+        } else if let note {
             controllers.redo(pageID: currentPageID(note))
         } else {
             controllers.redo()
@@ -1224,7 +1311,10 @@ struct EditorView: View {
 
     /// 两指点击 → 撤销
     private func gestureUndo(_ pageID: UUID) {
-        if controllers.undo(pageID: pageID) {
+        let performed = isContinuousCanvas
+            ? continuousUndo.undo()
+            : controllers.undo(pageID: pageID)
+        if performed {
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
             showToast("已撤销")
         } else {
@@ -1235,7 +1325,10 @@ struct EditorView: View {
 
     /// 三指点击 → 重做
     private func gestureRedo(_ pageID: UUID) {
-        if controllers.redo(pageID: pageID) {
+        let performed = isContinuousCanvas
+            ? continuousUndo.redo()
+            : controllers.redo(pageID: pageID)
+        if performed {
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
             showToast("已重做")
         } else {

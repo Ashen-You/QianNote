@@ -62,6 +62,7 @@ final class ContinuousCanvasChaosTests: XCTestCase {
         let ink = Box<PKDrawing>(PKDrawing())
         let count = Box<Int>(initialPageCount ?? pageCount)
         let revision = Box<Int>(0)
+        let undoHandle = ContinuousInkUndoHandle()
 
         let build: () -> Canvas = { [pageSize] in
             Canvas(
@@ -79,6 +80,9 @@ final class ContinuousCanvasChaosTests: XCTestCase {
                 zoom: Binding(get: { zoom.value }, set: { zoom.value = $0 }),
                 currentPage: Binding(get: { page.value }, set: { page.value = $0 }),
                 onDrawingChange: { ink.value = $0 },
+                onUndoTap: {},
+                onRedoTap: {},
+                undoHandle: undoHandle,
                 background: EmptyView(),
                 backgroundKey: 0
             )

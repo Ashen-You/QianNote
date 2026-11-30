@@ -1,5 +1,6 @@
 import XCTest
 import PencilKit
+import CoreGraphics
 @testable import QianNote
 
 /// 共享画布的墨迹搬运：各页 ↔ 全局坐标。
@@ -18,17 +19,17 @@ final class InkComposerTests: XCTestCase {
 
         XCTAssertEqual(merged.strokes.count, 2)
         // 第一页保持原样
-        XCTAssertEqual(merged.strokes[0].path.first!.location.y, 100, accuracy: 0.01)
-        // 第二页整体下移一页高
-        XCTAssertEqual(merged.strokes[1].path.first!.location.y, 1100, accuracy: 0.01)
-        XCTAssertEqual(merged.strokes[1].path.last!.location.y, 1200, accuracy: 0.01)
+        XCTAssertEqual(renderedY(merged.strokes[0], first: true), 100, accuracy: 0.01)
+        // 第二页整体下移一页高（平移记在 transform 上）
+        XCTAssertEqual(renderedY(merged.strokes[1], first: true), 1100, accuracy: 0.01)
+        XCTAssertEqual(renderedY(merged.strokes[1], first: false), 1200, accuracy: 0.01)
     }
 
     func testMerge_skipsEmptyPages() {
         let merged = InkComposer.merge(pageDrawings: [PKDrawing(), drawingWithVerticalStroke(fromY: 0, toY: 10), PKDrawing()],
                                        pageHeight: pageHeight)
         XCTAssertEqual(merged.strokes.count, 1)
-        XCTAssertEqual(merged.strokes[0].path.first!.location.y, 1000, accuracy: 0.01)
+        XCTAssertEqual(renderedY(merged.strokes[0], first: true), 1000, accuracy: 0.01)
     }
 
     // MARK: - 切分
@@ -40,7 +41,7 @@ final class InkComposerTests: XCTestCase {
         XCTAssertEqual(parts[0]?.strokes.count, 1)
         XCTAssertEqual(parts[1]?.strokes.count, 0)
         XCTAssertEqual(parts[2]?.strokes.count, 0)
-        XCTAssertEqual(parts[0]!.strokes[0].path.first!.location.y, 100, accuracy: 0.01)
+        XCTAssertEqual(parts[0]!.strokes[0].path.first!.location.applying(parts[0]!.strokes[0].transform).y, 100, accuracy: 0.01)
     }
 
     /// 一笔从第 0 页底部划到第 1 页顶部：整笔留在起笔页，绝不切开
@@ -57,8 +58,8 @@ final class InkComposerTests: XCTestCase {
 
         // 坐标仍是起笔页内的原坐标，允许超出页底（渲染时由画布自然延伸）
         let stroke = firstPage.strokes[0]
-        XCTAssertEqual(stroke.path.first!.location.y, 950, accuracy: 0.01)
-        XCTAssertEqual(stroke.path.last!.location.y, 1050, accuracy: 0.01)
+        XCTAssertEqual(renderedY(stroke, first: true), 950, accuracy: 0.01)
+        XCTAssertEqual(renderedY(stroke, first: false), 1050, accuracy: 0.01)
     }
 
     /// 一笔横跨三页：仍然只出现在起笔页
@@ -96,9 +97,9 @@ final class InkComposerTests: XCTestCase {
         XCTAssertEqual(split[1]?.strokes.count, 1)
         XCTAssertEqual(split[2]?.strokes.count, 1)
 
-        XCTAssertEqual(split[0]!.strokes[0].path.first!.location.y, 50, accuracy: 0.01)
-        XCTAssertEqual(split[1]!.strokes[0].path.first!.location.y, 200, accuracy: 0.01)
-        XCTAssertEqual(split[2]!.strokes[0].path.first!.location.y, 10, accuracy: 0.01)
+        XCTAssertEqual(renderedY(split[0]!.strokes[0], first: true), 50, accuracy: 0.01)
+        XCTAssertEqual(renderedY(split[1]!.strokes[0], first: true), 200, accuracy: 0.01)
+        XCTAssertEqual(renderedY(split[2]!.strokes[0], first: true), 10, accuracy: 0.01)
     }
 
     /// 跨页笔迹往返后仍然是同一条笔迹（不会被拆成两条，也就不会有接缝）
@@ -108,8 +109,8 @@ final class InkComposerTests: XCTestCase {
         let reMerged = InkComposer.merge(pageDrawings: [parts[0]!, parts[1]!], pageHeight: pageHeight)
 
         XCTAssertEqual(reMerged.strokes.count, 1, "整笔往返不应该变成两条")
-        XCTAssertEqual(reMerged.strokes[0].path.first!.location.y, 900, accuracy: 0.01)
-        XCTAssertEqual(reMerged.strokes[0].path.last!.location.y, 1100, accuracy: 0.01)
+        XCTAssertEqual(renderedY(reMerged.strokes[0], first: true), 900, accuracy: 0.01)
+        XCTAssertEqual(renderedY(reMerged.strokes[0], first: false), 1100, accuracy: 0.01)
     }
 
     // MARK: - 页索引
@@ -124,6 +125,12 @@ final class InkComposerTests: XCTestCase {
     }
 
     // MARK: - 辅助
+
+    /// 笔迹端点渲染后的纵坐标：路径点本身不变，平移记在 `stroke.transform` 上
+    private func renderedY(_ stroke: PKStroke, first: Bool) -> CGFloat {
+        let point = first ? stroke.path.first! : stroke.path.last!
+        return point.location.applying(stroke.transform).y
+    }
 
     /// 一条竖直的笔迹（只有两个控制点，够表达位置和跨页关系）
     private func drawingWithVerticalStroke(fromY: CGFloat, toY: CGFloat) -> PKDrawing {

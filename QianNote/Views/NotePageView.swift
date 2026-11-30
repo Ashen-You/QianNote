@@ -2,6 +2,15 @@ import SwiftUI
 import PencilKit
 import UIKit
 
+/// 连续滚动模式下「当前可视页」的共享模型。
+///
+/// 页面背景挂在 `UIHostingController` 里，只有 `backgroundKey` 变化才会重建；
+/// 可视范围每次翻页都在变，不能作为普通参数传进去（那会整条背景重建）。
+/// 页面各自订阅它，只决定「自己要不要渲染 PDF 底图」。
+final class VisiblePageModel: ObservableObject {
+    @Published var index = 0
+}
+
 /// 单页：纸张 / PDF 底稿 + 手写层 + 文字层
 struct NotePageView: View {
     @EnvironmentObject private var store: NoteStore
@@ -10,6 +19,8 @@ struct NotePageView: View {
     let pageIndex: Int
     @ObservedObject var tools: ToolStore
     let controller: CanvasController
+    /// 连续滚动的可视页（单页模式传同一个对象，等价于总是可视）
+    @ObservedObject var visiblePage: VisiblePageModel
 
     /// PDF 底图渲染倍率（随缩放档位提高，保证放大后依然清晰）
     var pdfScale: CGFloat = 3
@@ -33,6 +44,12 @@ struct NotePageView: View {
     var showsInk: Bool = true
 
     @State private var selectedTextID: UUID?
+    /// PDF 页底图：后台栅格化完成后才出现，避免打开大 PDF 时主线程整本渲染
+    @State private var pdfImage: UIImage?
+    /// 高分辨率底图没就绪前的占位（复用缩略图，避免整页白闪）
+    @State private var pdfPlaceholder: UIImage?
+    /// `pdfImage` 是按哪个倍率渲染的；倍率变了要重渲，不能拿旧图凑合
+    @State private var pdfImageScale: CGFloat = 0
     /// 正在就地编辑的文字框（不再弹窗，退格 / 全选 / 输入法都走系统原生行为）
     @State private var editingTextID: UUID?
     @State private var draftText: String = ""
@@ -180,6 +197,9 @@ struct NotePageView: View {
         .onChange(of: pageIndex) { _, _ in
             commitActiveText()
             selectedTextID = nil
+            pdfImage = nil
+            pdfPlaceholder = nil
+            pdfImageScale = 0
         }
         .toolbar {
             // 键盘上方的一条：字号增减、删除、完成。删除只放在这儿不行（键盘收起就看不到），
@@ -227,22 +247,56 @@ struct NotePageView: View {
 
     @ViewBuilder
     private var background: some View {
-        if note.hasPDF, note.pdfPageCount > pageIndex,
-           let image = store.pdfPageImage(noteID: note.id,
-                                          pageIndex: pageIndex,
-                                          size: pageSize,
-                                          scale: pdfScale) {
+        if note.hasPDF, note.pdfPageCount > pageIndex {
             ZStack {
                 Color.white
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
+                // 先用缩略图顶上，高清底图到位后替换
+                if let image = pdfImage ?? pdfPlaceholder {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                }
             }
             .frame(width: pageSize.width, height: pageSize.height)
+            // 只渲染可视区附近的页：连续滚动下整本几十页同时栅格化 @3x
+            // 既是打开卡顿的主因，也是内存大头
+            .task(id: pdfTaskKey) { await updatePDFBackground() }
         } else {
             PaperBackgroundView(template: note.paperTemplate, tint: note.paperTint)
                 .frame(width: pageSize.width, height: pageSize.height)
         }
+    }
+
+    /// 距当前可视页不超过 2 页才值得准备底图：翻页不至于白屏，又不会整本渲染
+    private var pdfNearVisible: Bool {
+        abs(pageIndex - visiblePage.index) <= 2
+    }
+
+    private var pdfTaskKey: String {
+        "\(pageIndex)-\(pdfNearVisible ? 1 : 0)-\(Int(pdfScale * 100))"
+    }
+
+    /// 写 `@State` 的异步方法必须钉在主线程：`.task` 的闭包不保证主线程隔离，
+    /// 后台线程改 `@State` 时 SwiftUI 可能收不到刷新。
+    @MainActor
+    private func updatePDFBackground() async {
+        guard pdfNearVisible, note.hasPDF, note.pdfPageCount > pageIndex else {
+            pdfImage = nil
+            pdfPlaceholder = nil
+            pdfImageScale = 0
+            return
+        }
+        if pdfImage != nil, pdfImageScale == pdfScale { return }
+        if pdfPlaceholder == nil {
+            pdfPlaceholder = await store.thumbnail(noteID: note.id, pageID: pageID)
+        }
+        let image = await store.pdfPageImageAsync(noteID: note.id,
+                                                  pageIndex: pageIndex,
+                                                  size: pageSize,
+                                                  scale: pdfScale)
+        guard !Task.isCancelled, pdfNearVisible else { return }
+        pdfImage = image
+        pdfImageScale = pdfScale
     }
 
 

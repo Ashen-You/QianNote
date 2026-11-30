@@ -12,7 +12,10 @@ struct PageStripView: View {
         VStack(spacing: 8) {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 10) {
+                    // 懒加载：长笔记打开时只建可视区附近的几页。
+                    // 非懒 VStack 会给每一页都创建卡片并触发缩略图渲染，
+                    // 100 页就是 100 次整页合成排队，打开瞬间主线程被拖慢。
+                    LazyVStack(spacing: 10) {
                         ForEach(Array(note.pages.enumerated()), id: \.element.id) { index, page in
                             Button {
                                 pageIndex = index
